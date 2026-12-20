@@ -1,0 +1,144 @@
+name: Auto Build StoryForge APK on ZIP Upload
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'uploads/*.zip'
+      - '**/*.zip'
+      - 'android_app/**'
+      - '**/pubspec.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extract-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract uploaded ZIP and locate Flutter app
+        id: extract
+        shell: bash
+        run: |
+          python3 - <<'EOF'
+          import os
+          import shutil
+          import zipfile
+          from pathlib import Path
+
+          repo_root = Path(".").resolve()
+          extract_root = repo_root / "extracted_build"
+          if extract_root.exists():
+              shutil.rmtree(extract_root)
+          extract_root.mkdir(parents=True, exist_ok=True)
+
+          zip_files = []
+          for p in repo_root.rglob("*.zip"):
+              parts = set(p.parts)
+              if ".git" in parts or "extracted_build" in parts:
+                  continue
+              if zipfile.is_zipfile(p):
+                  zip_files.append((p.stat().st_mtime, p))
+
+          zip_files.sort(reverse=True)
+          for _, zf_path in zip_files:
+              target = extract_root / zf_path.stem
+              target.mkdir(parents=True, exist_ok=True)
+              with zipfile.ZipFile(zf_path, "r") as zf:
+                  zf.extractall(target)
+
+          def find_flutter_dir(base: Path):
+              if (base / "pubspec.yaml").is_file():
+                  return base
+              preferred = sorted(base.rglob("pubspec.yaml"), key=lambda p: (len(p.parts), str(p)))
+              for pub in preferred:
+                  if ".git" in pub.parts:
+                      continue
+                  return pub.parent
+              return None
+
+          flutter_dir = find_flutter_dir(extract_root)
+          if flutter_dir is None:
+              for sub in sorted(repo_root.iterdir()):
+                  if sub.name in {".git", "extracted_build"} or not sub.is_dir():
+                      continue
+                  flutter_dir = find_flutter_dir(sub)
+                  if flutter_dir is not None:
+                      break
+
+          if flutter_dir is None:
+              raise SystemExit("Could not locate pubspec.yaml in uploaded ZIP or repo.")
+
+          rel_dir = flutter_dir.relative_to(repo_root).as_posix()
+          print(f"FLUTTER_DIR={rel_dir}")
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as out:
+                  out.write(f"flutter_dir={rel_dir}\n")
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Clean Android v1 embedding and build Release APK
+        shell: bash
+        working-directory: ${{ steps.extract.outputs.flutter_dir }}
+        run: |
+          set -euo pipefail
+          rm -rf android
+          flutter config --no-analytics
+          flutter create --platforms=android --org com.trollinternational.storyforge .
+
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              txt = manifest.read_text(encoding="utf-8")
+              if 'android:name="android.permission.INTERNET"' not in txt:
+                  txt = txt.replace(
+                      "<application",
+                      '    <uses-permission android:name="android.permission.INTERNET" />\n    <application',
+                      1,
+                  )
+              if "flutterEmbedding" not in txt:
+                  txt = txt.replace(
+                      "</application>",
+                      '        <meta-data android:name="flutterEmbedding" android:value="2" />\n    </application>',
+                      1,
+                  )
+              manifest.write_text(txt, encoding="utf-8")
+          EOF
+
+          flutter pub get
+          flutter build apk --release
+
+      - name: Stage APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK_SRC=$(find "${{ steps.extract.outputs.flutter_dir }}/build/app/outputs/flutter-apk" -name "app-release.apk" | head -n 1)
+          test -n "$APK_SRC"
+          cp "$APK_SRC" dist/storyforge-release.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: storyforge-release-apk
+          path: dist/storyforge-release.apk
