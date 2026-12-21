@@ -105,7 +105,15 @@ jobs:
           flutter create --platforms=android --org com.trollinternational.storyforge .
 
           python3 - <<'EOF'
+          import re
           from pathlib import Path
+
+          gradle_kts = Path("android/app/build.gradle.kts")
+          if gradle_kts.exists():
+              gtxt = gradle_kts.read_text(encoding="utf-8")
+              gtxt = re.sub(r"compileSdk\s*=\s*[^\n]+", "compileSdk = 36", gtxt)
+              gtxt = re.sub(r"targetSdk\s*=\s*[^\n]+", "targetSdk = 36", gtxt)
+              gradle_kts.write_text(gtxt, encoding="utf-8")
 
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           if manifest.exists():
