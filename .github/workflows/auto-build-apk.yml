@@ -120,6 +120,14 @@ jobs:
           root_gradle = Path("android/build.gradle.kts")
           override_block = """
           subprojects {
+              beforeEvaluate {
+                  if (project.hasProperty("android")) {
+                      val ext = project.extensions.findByName("android")
+                      if (ext is com.android.build.gradle.LibraryExtension) {
+                          ext.compileSdk = 36
+                      }
+                  }
+              }
               plugins.withId("com.android.library") {
                   configure<com.android.build.gradle.LibraryExtension> {
                       compileSdk = 36
@@ -129,9 +137,16 @@ jobs:
           """.strip("\n")
           if root_gradle.exists():
               rtxt = root_gradle.read_text(encoding="utf-8")
-              if 'plugins.withId("com.android.library")' not in rtxt:
+              if "beforeEvaluate" not in rtxt:
                   rtxt = rtxt + "\n\n" + override_block + "\n"
                   root_gradle.write_text(rtxt, encoding="utf-8")
+
+          gradle_props = Path("android/gradle.properties")
+          if gradle_props.exists():
+              ptxt = gradle_props.read_text(encoding="utf-8")
+              if "android.suppressUnsupportedCompileSdk=" not in ptxt:
+                  ptxt = ptxt + "\nandroid.suppressUnsupportedCompileSdk=34,35,36,37\n"
+                  gradle_props.write_text(ptxt, encoding="utf-8")
 
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           if manifest.exists():
